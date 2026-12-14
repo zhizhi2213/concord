@@ -36,6 +36,12 @@ jobs:
           rustup toolchain install 1.100.0 --profile minimal
           --target aarch64-apple-darwin
 
+      - name: Setup Go
+        uses: actions/setup-go@v5
+        with:
+          go-version: stable
+          cache: false
+
       - name: Check Go
         run: go version
 
