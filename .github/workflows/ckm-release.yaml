@@ -1,0 +1,68 @@
+name: ckm-release
+
+# Temporary unofficial macOS arm64 builds used by ckm. Upstream publishes no
+# release assets; this workflow is fork-only and must not run on pull requests.
+on:
+  push:
+    tags:
+      - "v*"
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: "Existing tag to build and publish (for example v0.1.1)"
+        required: true
+        type: string
+
+permissions:
+  contents: write
+
+env:
+  CARGO_TERM_COLOR: always
+  CONCORD_TSNET_REQUIRED: "1"
+
+jobs:
+  macos-arm64:
+    name: macOS arm64
+    runs-on: macos-14
+    timeout-minutes: 180
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ inputs.tag || github.ref }}
+
+      - name: Setup Rust
+        run: >
+          rustup toolchain install 1.100.0 --profile minimal
+          --target aarch64-apple-darwin
+
+      - name: Check Go
+        run: go version
+
+      - name: Build
+        run: >
+          cargo build --locked --release -p concord-desktop
+          --target aarch64-apple-darwin
+
+      - name: Package
+        env:
+          TAG: ${{ inputs.tag || github.ref_name }}
+        run: |
+          asset="concord-darwin-arm64-$TAG.tar.gz"
+          tar -czf "$asset" -C target/aarch64-apple-darwin/release concord
+          shasum -a 256 "$asset" > "$asset.sha256"
+          cat "$asset.sha256"
+
+      - name: Publish release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          TAG: ${{ inputs.tag || github.ref_name }}
+        run: |
+          asset="concord-darwin-arm64-$TAG.tar.gz"
+          if gh release view "$TAG" > /dev/null 2>&1; then
+            gh release upload "$TAG" "$asset" "$asset.sha256" --clobber
+          else
+            gh release create "$TAG" "$asset" "$asset.sha256" \
+              --title "Concord $TAG (macOS arm64, ckm build)" \
+              --notes "Unofficial macOS arm64 build of Concord for ckm. Source: https://github.com/${{ github.repository }}/tree/$TAG"
+          fi
