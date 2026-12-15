@@ -2,7 +2,9 @@ name: sync-upstream
 
 # Merge upstream main into the fork and build arm64 releases for new upstream
 # version tags. Scheduled pushes use GITHUB_TOKEN, which does not trigger other
-# workflows, so the build is invoked directly from this workflow.
+# workflows, so the build is invoked directly from this workflow. GITHUB_TOKEN
+# cannot push workflow file changes; without SYNC_TOKEN (workflows permission)
+# the fork keeps its own .github/workflows.
 on:
   schedule:
     - cron: "17 3 * * *"
@@ -31,10 +33,12 @@ jobs:
         with:
           ref: main
           fetch-depth: 0
-          token: ${{ secrets.GITHUB_TOKEN }}
+          token: ${{ secrets.SYNC_TOKEN || secrets.GITHUB_TOKEN }}
 
       - name: Merge upstream and detect new tags
         id: detect
+        env:
+          HAS_SYNC_TOKEN: ${{ secrets.SYNC_TOKEN != '' }}
         run: |
           set -euo pipefail
           git config user.name "github-actions[bot]"
@@ -56,9 +60,27 @@ jobs:
           done < <(git ls-remote --tags --refs upstream | awk '{print $2}' | sed 's#^refs/tags/##' | sort -V)
 
           git checkout -B main origin/main
-          if ! git merge --no-edit upstream/main; then
-            echo "::error::upstream main conflicts with fork main; resolve locally"
+          merge_rc=0
+          git merge --no-commit --no-ff upstream/main || merge_rc=$?
+          if [ "$merge_rc" -ne 0 ] && [ ! -f .git/MERGE_HEAD ]; then
+            echo "::error::upstream merge failed"
             exit 1
+          fi
+          if [ -f .git/MERGE_HEAD ]; then
+            if [ "${HAS_SYNC_TOKEN}" != "true" ]; then
+              echo "GITHUB_TOKEN cannot update .github/workflows; keeping fork workflow files"
+              git diff --name-only HEAD -- .github/workflows || true
+              git rm -r -f -q --ignore-unmatch .github/workflows
+              git checkout HEAD -- .github/workflows
+            fi
+            conflicts=$(git diff --name-only --diff-filter=U)
+            if [ -n "$conflicts" ]; then
+              echo "$conflicts"
+              git merge --abort
+              echo "::error::upstream main conflicts with fork main; resolve locally"
+              exit 1
+            fi
+            git commit --no-edit
           fi
           git push origin main
 
