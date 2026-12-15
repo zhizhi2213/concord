@@ -1,0 +1,89 @@
+name: sync-upstream
+
+# Merge upstream main into the fork and build arm64 releases for new upstream
+# version tags. Scheduled pushes use GITHUB_TOKEN, which does not trigger other
+# workflows, so the build is invoked directly from this workflow.
+on:
+  schedule:
+    - cron: "17 3 * * *"
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+env:
+  UPSTREAM_REPO: concord-net/concord
+
+concurrency:
+  group: sync-upstream
+  cancel-in-progress: false
+
+jobs:
+  sync:
+    name: Sync upstream
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    outputs:
+      tags: ${{ steps.detect.outputs.tags }}
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+        with:
+          ref: main
+          fetch-depth: 0
+          token: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Merge upstream and detect new tags
+        id: detect
+        run: |
+          set -euo pipefail
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git remote add upstream "https://github.com/${UPSTREAM_REPO}.git"
+          git fetch upstream +refs/heads/main:refs/remotes/upstream/main --tags --quiet
+          git fetch origin --tags --quiet
+
+          declare -A known=()
+          while read -r tag; do
+            known["$tag"]=1
+          done < <(git ls-remote --tags --refs origin | awk '{print $2}' | sed 's#^refs/tags/##')
+
+          new_tags=()
+          while read -r tag; do
+            [[ "$tag" == v* ]] || continue
+            [[ -n "${known[$tag]:-}" ]] && continue
+            new_tags+=("$tag")
+          done < <(git ls-remote --tags --refs upstream | awk '{print $2}' | sed 's#^refs/tags/##' | sort -V)
+
+          git checkout -B main origin/main
+          if ! git merge --no-edit upstream/main; then
+            echo "::error::upstream main conflicts with fork main; resolve locally"
+            exit 1
+          fi
+          git push origin main
+
+          for tag in "${new_tags[@]}"; do
+            git push origin "refs/tags/$tag"
+          done
+
+          if [ ${#new_tags[@]} -eq 0 ]; then
+            echo "tags=[]" >> "$GITHUB_OUTPUT"
+          else
+            json=$(printf '%s\n' "${new_tags[@]}" | jq -R . | jq -sc .)
+            echo "tags=$json" >> "$GITHUB_OUTPUT"
+          fi
+          echo "new upstream tags: ${new_tags[*]:-none}"
+
+  build:
+    name: Build ${{ matrix.tag }}
+    needs: sync
+    if: needs.sync.result == 'success' && needs.sync.outputs.tags != '[]'
+    strategy:
+      fail-fast: false
+      max-parallel: 1
+      matrix:
+        tag: ${{ fromJson(needs.sync.outputs.tags) }}
+    uses: ./.github/workflows/ckm-release.yaml
+    with:
+      tag: ${{ matrix.tag }}
+    secrets: inherit
